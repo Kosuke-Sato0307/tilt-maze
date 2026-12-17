@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>TILT MAZE - QRコード</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box;margin:0}
+body{min-height:100vh;min-height:100dvh;background:#fff;color:#0a0810;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;
+  gap:12px 32px;padding:12px max(16px,env(safe-area-inset-right)) 12px max(16px,env(safe-area-inset-left));
+  font:700 18px/1.6 "Hiragino Sans","Yu Gothic UI","Noto Sans JP",sans-serif}
+canvas{width:min(92vw,92vh,560px);height:auto;image-rendering:pixelated}
+.side{max-width:340px;min-width:0}
+h1{font:900 34px/1.2 ui-monospace,Menlo,Consolas,monospace;color:#b23a18}
+#url{overflow-wrap:anywhere;font-size:16px;margin:8px 0 14px}
+#note{color:#b00020}
+a{display:inline-block;background:#0a0810;color:#fff;padding:10px 20px;text-decoration:none}
+</style>
+</head>
+<body>
+<canvas id="qr" role="img" aria-label="ゲームのURLのQRコード"></canvas>
+<div class="side">
+  <h1>TILT MAZE</h1>
+  <p>カメラで読み取ると遊べます</p>
+  <p id="url"></p>
+  <p id="note"></p>
+  <a href="./">ゲームにもどる</a>
+</div>
+<script>
+'use strict';
+/* ============================================================
+   QRコード生成（ライブラリなしの自作。バイトモード・誤り訂正レベルM・バージョン1〜10）
+   ============================================================ */
+/* バージョンごとの [ブロックあたりの誤り訂正バイト数, ブロック数]（レベルM） */
+const SPEC = [null, [10, 1], [16, 1], [26, 1], [18, 2], [24, 2], [16, 4], [18, 4], [22, 4], [22, 5], [26, 5]];
+
+/* ---- ガロア体 GF(256) とリード・ソロモン符号 ---- */
+const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+for (let i = 0, v = 1; i < 255; i++) { EXP[i] = EXP[i + 255] = v; LOG[v] = i; v = v << 1 ^ (v & 128 ? 0x11D : 0); }
+const mul = (a, b) => a && b ? EXP[LOG[a] + LOG[b]] : 0;
+function reedSolomon(data, n) {
+  let gen = [1];                                           // 生成多項式 (x-1)(x-2)(x-4)...
+  for (let i = 0; i < n; i++) {
+    const next = new Array(gen.length + 1).fill(0);
+    gen.forEach((c, j) => { next[j] ^= c; next[j + 1] ^= mul(c, EXP[i]); });
+    gen = next;
+  }
+  const rem = [...data, ...new Array(n).fill(0)];          // 多項式の割り算。余りが誤り訂正符号
+  for (let i = 0; i < data.length; i++) {
+    const f = rem[i];
+    if (f) gen.forEach((c, j) => { rem[i + j] ^= mul(c, f); });
+  }
+  return rem.slice(data.length);
+}
+
+/* ---- 容量の計算とデータの組み立て ---- */
+function totalCodewords(v) {
+  let bits = (16 * v + 128) * v + 64;
+  if (v >= 2) { const n = (v / 7 | 0) + 2; bits -= (25 * n - 10) * n - 55; if (v >= 7) bits -= 36; }
+  return bits >> 3;
+}
+function encodeData(bytes) {
+  let v = 1, capacity = 0;
+  for (; v <= 10; v++) {
+    capacity = totalCodewords(v) - SPEC[v][0] * SPEC[v][1];
+    if (4 + (v < 10 ? 8 : 16) + bytes.length * 8 <= capacity * 8) break;
+  }
+  if (v > 10) throw new Error('URLが長すぎます');
+  const bits = [], push = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push(val >> i & 1); };
+  push(4, 4); push(bytes.length, v < 10 ? 8 : 16);
+  bytes.forEach(b => push(b, 8));
+  push(0, Math.min(4, capacity * 8 - bits.length));
+  while (bits.length % 8) bits.push(0);
+  const data = [];
+  for (let i = 0; i < bits.length; i += 8) data.push(parseInt(bits.slice(i, i + 8).join(''), 2));
+  for (let pad = 0xEC; data.length < capacity; pad ^= 0xEC ^ 0x11) data.push(pad);
+
+  const [ecLen, count] = SPEC[v], total = totalCodewords(v), shortCount = count - total % count;
+  const shortLen = (total / count | 0) - ecLen, blocks = [], ecs = [];
+  for (let i = 0, p = 0; i < count; i++) {
+    const len = shortLen + (i < shortCount ? 0 : 1);
+    blocks.push(data.slice(p, p + len)); ecs.push(reedSolomon(blocks[i], ecLen)); p += len;
+  }
+  const out = [];                                          // ブロックを1バイトずつ交互に並べる
+  for (let i = 0; i <= shortLen; i++) for (const b of blocks) if (i < b.length) out.push(b[i]);
+  for (let i = 0; i < ecLen; i++) for (const e of ecs) out.push(e[i]);
+  return { version: v, codewords: out };
+}
+
+/* ---- 模様の配置 ---- */
+const MASKS = [(x, y) => (x + y) % 2, (x, y) => y % 2, (x, y) => x % 3, (x, y) => (x + y) % 3,
+  (x, y) => ((x / 3 | 0) + (y / 2 | 0)) % 2, (x, y) => x * y % 2 + x * y % 3,
+  (x, y) => (x * y % 2 + x * y % 3) % 2, (x, y) => ((x + y) % 2 + x * y % 3) % 2];
+
+function makeQR(text) {
+  const { version, codewords } = encodeData([...new TextEncoder().encode(text)]);
+  const size = version * 4 + 17;
+  const m = Array.from({ length: size }, () => new Uint8Array(size)), fixed = Array.from({ length: size }, () => new Uint8Array(size));
+  const set = (x, y, v) => { if (x >= 0 && y >= 0 && x < size && y < size) { m[y][x] = v ? 1 : 0; fixed[y][x] = 1; } };
+
+  for (let i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }          // タイミングパターン
+  for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]])                               // 三隅の目印
+    for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+      const d = Math.max(Math.abs(dx), Math.abs(dy)); set(cx + dx, cy + dy, d !== 2 && d !== 4);
+    }
+  const pos = version === 1 ? [] : version < 7 ? [6, size - 7] : [6, (size - 1) / 2, size - 7];
+  for (const ax of pos) for (const ay of pos) {                                                // 位置合わせパターン
+    if ((ax === 6 && ay === 6) || (ax === 6 && ay === size - 7) || (ax === size - 7 && ay === 6)) continue;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(ax + dx, ay + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+  }
+  if (version >= 7) {                                                                          // バージョン情報
+    let r = version;
+    for (let i = 0; i < 12; i++) r = r << 1 ^ (r >> 11) * 0x1F25;
+    const bits = version << 12 | r;
+    for (let i = 0; i < 18; i++) { const a = size - 11 + i % 3, b = i / 3 | 0; set(a, b, bits >> i & 1); set(b, a, bits >> i & 1); }
+  }
+  const drawFormat = mask => {                                                                 // 誤り訂正レベルMは00
+    let r = mask;
+    for (let i = 0; i < 10; i++) r = r << 1 ^ (r >> 9) * 0x537;
+    const bits = (mask << 10 | r) ^ 0x5412, b = i => bits >> i & 1;
+    for (let i = 0; i < 6; i++) set(8, i, b(i));
+    set(8, 7, b(6)); set(8, 8, b(7)); set(7, 8, b(8));
+    for (let i = 9; i < 15; i++) set(14 - i, 8, b(i));
+    for (let i = 0; i < 8; i++) set(size - 1 - i, 8, b(i));
+    for (let i = 8; i < 15; i++) set(8, size - 15 + i, b(i));
+    set(8, size - 8, 1);
+  };
+  drawFormat(0);
+
+  let n = 0;                                                                                   // 右下からジグザグに詰める
+  for (let right = size - 1; right > 0; right -= 2) {
+    if (right === 6) right = 5;
+    const up = ((right + 1) & 2) === 0;
+    for (let k = 0; k < size; k++) for (let j = 0; j < 2; j++) {
+      const x = right - j, y = up ? size - 1 - k : k;
+      if (fixed[y][x]) continue;
+      m[y][x] = n < codewords.length * 8 ? codewords[n >> 3] >> 7 - (n & 7) & 1 : 0; n++;
+    }
+  }
+  const applyMask = k => { for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (!fixed[y][x] && MASKS[k](x, y) === 0) m[y][x] ^= 1; };
+
+  /* 8種類のマスクを試し、一番読み取りやすい（減点が少ない）ものを選ぶ */
+  const penalty = () => {
+    let s = 0, dark = 0;
+    for (const at of [(i, j) => m[i][j], (i, j) => m[j][i]]) for (let i = 0; i < size; i++) {
+      let run = 0, prev = -1, hist = 0;
+      for (let j = 0; j < size; j++) {
+        const v = at(i, j);
+        run = v === prev ? run + 1 : 1; prev = v;
+        if (run === 5) s += 3; else if (run > 5) s++;
+        hist = (hist << 1 | v) & 0x7FF;
+        if (j >= 10 && (hist === 0x5D0 || hist === 0x05D)) s += 40;
+      }
+    }
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      dark += m[y][x];
+      if (x && y && m[y][x] === m[y - 1][x] && m[y][x] === m[y][x - 1] && m[y][x] === m[y - 1][x - 1]) s += 3;
+    }
+    return s + Math.floor(Math.abs(dark * 20 - size * size * 10) / (size * size)) * 10;
+  };
+  let best = 0, bestScore = Infinity;
+  for (let k = 0; k < 8; k++) {
+    applyMask(k); drawFormat(k);
+    const s = penalty();
+    if (s < bestScore) { bestScore = s; best = k; }
+    applyMask(k);                                                                              // もう一度かけると元に戻る
+  }
+  applyMask(best); drawFormat(best);
+  return m;
+}
+
+function drawQR(canvas, m) {
+  const unit = 12, quiet = 4, size = m.length + quiet * 2, g = canvas.getContext('2d');
+  canvas.width = canvas.height = size * unit;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
+  g.fillStyle = '#000';
+  m.forEach((row, y) => row.forEach((v, x) => { if (v) g.fillRect((x + quiet) * unit, (y + quiet) * unit, unit, unit); }));
+}
+
+const gameUrl = new URL('./', location.href.split(/[?#]/)[0]).href;
+document.getElementById('url').textContent = gameUrl;
+if (location.protocol !== 'https:') document.getElementById('note').textContent = '公開前の確認用です。公開後のページで表示したQRコードを使ってください。';
+drawQR(document.getElementById('qr'), makeQR(gameUrl));
+</script>
+</body>
+</html>

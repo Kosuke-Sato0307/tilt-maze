@@ -1,0 +1,1012 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>TILT MAZE - 傾けて脱出する自作レイキャスティング迷路</title>
+<meta name="description" content="スマホを傾けて脱出する擬似3D迷路。描画エンジンはライブラリなしの自作レイキャスティング。">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a0810">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Crect width='8' height='8' fill='%230a0810'/%3E%3Cpath d='M1 1h6v2H5v4H3V3H1z' fill='%23ffb52e'/%3E%3C/svg%3E">
+<style>
+:root{
+  --ink:#0a0810; --panel:#17121f; --line:#4a3b52;
+  --amber:#ffb52e; --rust:#c2431f; --paper:#fff3dc; --dim:#cdbda6; --exit:#4dffc3;
+  --sl:env(safe-area-inset-left,0px); --sr:env(safe-area-inset-right,0px);
+  --st:env(safe-area-inset-top,0px);  --sb:env(safe-area-inset-bottom,0px);
+  --mono:ui-monospace,Menlo,Consolas,"Courier New",monospace;
+}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;background:var(--ink);color:var(--paper);overscroll-behavior:none}
+body{font:700 17px/1.5 "Hiragino Sans","Hiragino Kaku Gothic ProN","Yu Gothic UI","Noto Sans JP",sans-serif;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-text-size-adjust:100%}
+
+/* 画面全体。縦向き（回転ロック中）のときはJSが.rotを付けて90度回す */
+#root{position:fixed;left:0;top:0;overflow:hidden;transform-origin:0 0}
+#root.rot{--sl:env(safe-area-inset-top,0px);--sr:env(safe-area-inset-bottom,0px);
+  --st:env(safe-area-inset-right,0px);--sb:env(safe-area-inset-left,0px)}
+#view{position:absolute;inset:0;width:100%;height:100%;image-rendering:pixelated;touch-action:none}
+#scan{position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(0deg,rgba(0,0,0,.2) 0 1px,transparent 1px 3px)}
+
+.screen{position:absolute;inset:0;display:none;
+  padding:calc(var(--st) + 12px) calc(var(--sr) + 18px) calc(var(--sb) + 12px) calc(var(--sl) + 18px)}
+#root[data-s=title] #title,#root[data-s=clear] #clear,#root[data-s=count] #count{display:flex}
+#root[data-s=making] #making{display:block}
+#root[data-s=play] #hud,#root[data-s=count] #hud{display:block}
+
+button,.btn{font:inherit;color:var(--paper);background:var(--panel);border:2px solid var(--line);border-radius:0;
+  padding:8px 16px;min-height:44px;cursor:pointer;touch-action:manipulation;text-decoration:none;
+  display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
+button:active,.btn:active{transform:translate(2px,2px)}
+button:focus-visible,.btn:focus-visible,summary:focus-visible{outline:3px solid var(--exit);outline-offset:2px}
+.main{background:var(--amber);color:#241000;border-color:var(--paper);box-shadow:5px 5px 0 var(--rust);font-weight:900}
+.main:active{box-shadow:3px 3px 0 var(--rust)}
+.row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+
+/* ---- スタート画面 ---- */
+#title{flex-direction:column;align-items:center;justify-content:center;gap:calc(var(--h)*2.6);
+  background:linear-gradient(180deg,rgba(10,8,16,.5),rgba(10,8,16,.2) 45%,rgba(10,8,16,.8))}
+#logo{width:min(80%,calc(var(--h)*175));height:auto;image-rendering:pixelated}
+#title p{font-size:max(16px,calc(var(--h)*5));text-shadow:2px 2px 0 #000;text-align:center;line-height:1.35}
+#start{font:900 max(28px,calc(var(--h)*9.5))/1 var(--mono);letter-spacing:.12em;padding:.4em 1.4em;
+  animation:blink 1.2s steps(2,jump-none) infinite}
+@keyframes blink{from{background:var(--amber)}to{background:#ffd98a}}
+#bestline{color:var(--exit);font-variant-numeric:tabular-nums}
+
+/* ---- プレイ中 ---- */
+#hud{pointer-events:none;padding:0}
+#mini{position:absolute;left:calc(var(--sl) + 10px);top:calc(var(--st) + 10px);border:2px solid var(--line);background:rgba(10,8,16,.72)}
+#time{position:absolute;left:50%;top:calc(var(--st) + 8px);transform:translateX(-50%);
+  font:900 34px/1.1 var(--mono);text-shadow:3px 3px 0 #000;font-variant-numeric:tabular-nums}
+#tools{position:absolute;right:calc(var(--sr) + 10px);top:calc(var(--st) + 10px);display:flex;gap:6px;pointer-events:auto}
+#tools button{font-size:13px;padding:4px 9px;min-height:40px;background:rgba(23,18,31,.8)}
+#tools .on{border-color:var(--exit);color:var(--exit)}
+#debug{position:absolute;right:calc(var(--sr) + 10px);top:calc(var(--st) + 58px);display:none;pointer-events:auto;
+  background:rgba(6,4,10,.8);border:2px solid var(--exit);padding:7px 10px;font:700 13px/1.36 var(--mono);color:var(--exit)}
+#debug.show{display:block}
+#debug pre{font:inherit;white-space:pre}
+#debug button{font-size:13px;min-height:36px;padding:2px 10px;margin-top:5px;width:100%}
+#stick{position:absolute;display:none;width:120px;height:120px;margin:-60px 0 0 -60px;border:3px solid rgba(255,243,220,.55);border-radius:50%}
+#knob{position:absolute;left:50%;top:50%;width:54px;height:54px;margin:-27px 0 0 -27px;border-radius:50%;background:var(--amber);opacity:.85}
+#toast{position:absolute;left:50%;bottom:calc(var(--sb) + 16px);transform:translateX(-50%);display:none;
+  background:rgba(10,8,16,.85);border:2px solid var(--amber);padding:6px 16px;text-align:center;max-width:90%}
+
+#count{flex-direction:column;align-items:center;justify-content:center;gap:4px;background:rgba(10,8,16,.45);text-align:center;pointer-events:none}
+#num{font:900 max(80px,calc(var(--h)*32))/1 var(--mono);color:var(--amber);text-shadow:6px 6px 0 var(--rust)}
+#howto{font-size:20px;text-shadow:2px 2px 0 #000}
+
+/* ---- クリア画面 ---- */
+#clear{flex-direction:column;align-items:center;justify-content:center;gap:calc(var(--h)*2.4);background:rgba(10,8,16,.72);text-align:center}
+#clear h2{font:900 max(34px,calc(var(--h)*13))/1 var(--mono);color:var(--exit);text-shadow:4px 4px 0 #0b5a48}
+#result{font:900 max(44px,calc(var(--h)*17))/1 var(--mono);font-variant-numeric:tabular-nums}
+#record{font-size:20px;color:var(--amber)}
+#stat{color:var(--dim);font-size:16px}
+#flash{position:absolute;inset:0;background:#d8fff2;opacity:0;pointer-events:none}
+
+/* ---- メイキング ---- */
+#making{background:rgba(10,8,16,.93);overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y}
+.wrap{max-width:780px;margin:0 auto;padding-bottom:30px}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+.bar h2{font-size:28px;color:var(--amber)}
+.facts{display:grid;grid-template-columns:max-content 1fr;gap:6px 20px;font-size:19px;border-top:2px solid var(--line);padding-top:12px}
+.facts dt{color:var(--dim)} .facts dd{margin:0}
+#making h3{font-size:21px;margin:26px 0 4px;color:var(--amber)}
+.tech{list-style:none;padding:0}
+.tech li{padding:10px 0;border-bottom:1px solid var(--line);font-weight:500}
+.tech b{display:block;font-size:18px;color:var(--exit)}
+details{margin-top:24px;border:2px solid var(--line);background:var(--panel)}
+summary{padding:12px 16px;cursor:pointer;font-size:18px}
+details pre{white-space:pre-wrap;overflow-wrap:anywhere;font:500 15px/1.65 inherit;font-family:inherit;padding:0 16px 16px;
+  -webkit-user-select:text;user-select:text}
+</style>
+</head>
+<body>
+<div id="root" data-s="title">
+  <canvas id="view"></canvas>
+  <div id="scan"></div>
+
+  <section id="title" class="screen">
+    <canvas id="logo" role="img" aria-label="TILT MAZE"></canvas>
+    <p>スマホを傾けて、光る出口へ脱出せよ</p>
+    <button id="start" class="main">START</button>
+    <div class="row">
+      <button id="toMaking">メイキング</button>
+      <a class="btn" href="qr.html">QRコード</a>
+      <button id="mute">音 ON</button>
+    </div>
+    <div id="bestline"></div>
+  </section>
+
+  <section id="hud" class="screen">
+    <canvas id="mini"></canvas>
+    <div id="time">0.0</div>
+    <div id="tools">
+      <button id="quit">やめる</button>
+      <button id="recenter">角度リセット</button>
+      <button id="dbgBtn">DEBUG</button>
+    </div>
+    <div id="debug"><pre id="dbgText"></pre><button id="fishBtn">魚眼補正 ON</button></div>
+    <div id="stick"><div id="knob"></div></div>
+    <div id="toast"></div>
+  </section>
+
+  <section id="count" class="screen">
+    <div id="num">3</div>
+    <div id="howto"></div>
+  </section>
+
+  <section id="clear" class="screen">
+    <h2>ESCAPED!</h2>
+    <div id="result"></div>
+    <div id="record"></div>
+    <div id="stat"></div>
+    <div class="row">
+      <button id="again" class="main">もう一回</button>
+      <button id="clearMaking">メイキング</button>
+      <button id="toTitle">タイトルへ</button>
+    </div>
+  </section>
+
+  <section id="making" class="screen">
+    <div class="wrap">
+      <div class="bar"><h2>メイキング</h2><button id="back">もどる</button></div>
+      <dl class="facts">
+        <dt>作った人</dt><dd id="mAuthor"></dd>
+        <dt>使ったツール</dt><dd id="mTool"></dd>
+        <dt>かかった時間</dt><dd id="mTime"></dd>
+        <dt>コードの行数</dt><dd id="mLines"></dd>
+        <dt>外部ライブラリ</dt><dd>なし（0個）</dd>
+      </dl>
+      <p style="margin-top:16px"><a id="repo" class="btn main" target="_blank" rel="noopener">コードを見る（GitHub）</a></p>
+
+      <h3>実装している技術</h3>
+      <ul class="tech">
+        <li><b>DDAレイキャスティング</b>画面の横1ドットにつき1本の光線を飛ばし、マス目の境界だけをたどって壁までの距離を求めています。</li>
+        <li><b>魚眼補正</b>光線の距離にcosを掛けて、壁が丸くゆがむのを防いでいます。DEBUG表示中にOFFにすると違いが見えます。</li>
+        <li><b>テクスチャのコード生成</b>レンガ・石・苔むした壁の模様を、画像ファイルなしで計算だけで描いています。</li>
+        <li><b>パレットサイクリングの出口</b>色の番号表をずらすだけで渦を動かす、昔のゲーム機の手法です。</li>
+        <li><b>距離減衰と出口の光</b>遠い壁ほど暗くし、出口の近くの壁には緑の光を足しています。</li>
+        <li><b>低解像度レンダリング</b>縦240ドットで描いて拡大します。処理が重い端末では、自動でさらに解像度を下げます。</li>
+        <li><b>ジャイロ操作</b>センサーの角度から重力の向きを計算し、スタート時の持ち方との差で動かします。</li>
+        <li><b>Web Audioでの音の合成</b>足音・衝突音・ゴール音・出口のうなりを、すべて波形から作っています。</li>
+        <li><b>迷路の自動生成</b>穴掘り法で毎回ちがう迷路を作り、幅優先探索で出口までの距離をそろえています。</li>
+        <li><b>QRコードの自作生成</b>誤り訂正（リード・ソロモン符号）も含めて、QRページの中で計算しています。</li>
+      </ul>
+
+      <details>
+        <summary>AIに渡したプロンプト全文を読む</summary>
+<pre>今夜、エンジニアが集まる飲み会で、スマホで披露するWebアプリを作りたいです。
+私は営業職でプログラミングには詳しくないので、作業はすべてお任せします。
+最後に、私がやるべき操作だけを、わかりやすい日本語で手順にして教えてください。
+
+## 作りたいもの
+スマホを傾けて操作する、擬似3Dの迷路脱出ゲームです。
+初代Wolfenstein 3Dと同じ「レイキャスティング」方式の描画を、ライブラリを使わずに一から実装してください。
+エンジニアに見せて「これ自前で書いたの？」と驚いてもらうのが目的なので、
+描画エンジンを自作していることがわかる作りにしてください。
+
+## 技術的な条件
+- index.html の1ファイルで完結させる（HTML/CSS/JavaScriptを1つにまとめる。外部ライブラリやCDNは使わない）
+- Canvas 2Dで描画し、レイキャスティングはDDAアルゴリズムで自作する
+- 壁のテクスチャは画像ファイルを使わず、コードで生成する（レンガ風、石風など2〜3種類）
+- 魚眼補正を入れる。距離に応じて壁を暗くし、奥行き感を出す
+- 床と天井にはグラデーションをつける
+- スマホで滑らかに動くよう、低い内部解像度で描画してから拡大表示する（目標60fps、最低でも30fps）
+- 横向き画面を前提にする
+
+## 操作方法
+- メインはジャイロ（DeviceOrientation）での操作：手前・奥に傾けて前進・後退、左右に傾けて旋回
+- iPhoneはセンサーの利用許可が必要なので、スタート画面の「START」ボタンを押したときに許可を求める
+- スタート時のスマホの角度を「ニュートラル」として記録する（どんな持ち方でも始められるように）
+- 傾きが小さいうちは反応しない「遊び」を入れて、操作しやすくする
+- ジャイロが使えない場合に備えて、画面タッチ操作（仮想スティック）とPCのキーボード操作（矢印キー/WASD）も用意する
+
+## ゲーム内容
+- 1プレイ1〜2分で終わる迷路にし、ゴール（光る出口）に着いたらクリア
+- 画面の端にミニマップを表示する（自分の位置・向き、レイの範囲が見えるとエンジニアにウケる）
+- クリアタイムを表示し、ベスト記録をこの端末に保存する（localStorageはtry/catchで囲む）
+- 壁に当たったら軽く振動させる（navigator.vibrate、対応端末のみ）
+- 足音やゴール音は、Web Audio APIで音を合成して鳴らす（音声ファイルは使わない）
+
+## エンジニア向けの見せ場
+- 画面右上の小さなボタンで「デバッグ表示」を切り替えられるようにする
+  - FPS、レイの本数、プレイヤー座標・角度、ジャイロの生の値を表示する
+  - ミニマップ上に全レイを描画する
+- 「メイキング」画面を作り、次の内容を表示する
+  - 作った人：「営業職（プログラミング経験なし）」
+  - 使ったツール：Claude Code
+  - かかった時間：「XX分」のように、後から書き換えやすい形にしておく
+  - コードの行数（完成後に数えて埋めてください）
+  - 実装している技術：DDAレイキャスティング、テクスチャのコード生成、Web Audioでの音の合成、ジャイロ操作など。それぞれに一言の説明をつける
+  - GitHubリポジトリへのリンク（「コードを見る」ボタン）
+  - このプロンプトの全文（折りたためる表示で）
+
+## デザイン
+- スタート画面は、レトロゲーム風で印象に残るものにする（タイトルは「TILT MAZE」など、良いものを考えてください）
+- 文字は大きめにし、暗い居酒屋でもスマホで読みやすくする
+
+## 公開（GitHub Pages）
+- 私はGitHubの無料プランのアカウントを持っています。GitHub Pagesで公開してください
+- 無料プランなので、リポジトリは公開（public）で作成してください
+- コードは誰でも見られる状態になるので、個人情報、APIキー、パスワードなどは一切含めないでください
+- git や GitHub CLI（gh）が使えるかを最初に確認し、なければインストールや設定の手順を教えてください
+- GitHubへのログイン（gh auth login など）で私の操作が必要なときは、そのつど画面に何が表示されて何を選べばよいかを具体的に教えてください
+- 公開URLにアクセスして、実際に表示されることを確認してください（反映に数分かかる場合は待ってから確認してください）
+- 公開したURLのQRコードを表示するページも用意してください（他の人のスマホでも遊べるように。QRコードの生成も外部サービスに頼らず自作してください）
+- 後から修正したときに、同じURLに反映する方法も教えてください
+
+## 確認
+- 完成したら、コードに不具合がないか一通り確認してください
+- 最後に、次の4つをまとめてください
+  1. 公開URLとリポジトリURL
+  2. スマホで試すときの注意点
+  3. 修正して再公開するときの手順
+  4. エンジニアに聞かれそうな質問と答え方（3つ程度）</pre>
+      </details>
+    </div>
+  </section>
+  <div id="flash"></div>
+</div>
+
+<script>
+'use strict';
+/* ============================================================
+   メイキング画面の設定：ここを書き換えるだけで表示が変わります
+   ============================================================ */
+const MAKING = {
+  author : '営業職（プログラミング経験なし）',
+  tool   : 'Claude Code',
+  minutes: 'XX',          // ← かかった時間（分）。例: '90'
+  lines  : 1012,             // index.html の行数
+};
+
+/* ============================================================
+   1. 定数と小道具
+   ============================================================ */
+const CELLS_X = 8, CELLS_Y = 6;                          // 迷路の部屋数
+const MW = CELLS_X * 2 + 1, MH = CELLS_Y * 2 + 1;        // 壁も1マスと数えた地図の大きさ
+const TEX = 64;                                          // テクスチャの1辺（2のべき乗）
+const PLANE = 0.8;                                       // カメラ平面の半分の幅（視野角 約77度）
+const RADIUS = 0.22;                                     // プレイヤーの当たり判定
+const SPEED = 2.3, TURN = 2.5;                           // 最高速度（マス/秒）、旋回（rad/秒）
+const RES_LEVELS = [240, 180, 135];                      // 内部解像度（縦）。重い端末では下げる
+const BOB = 12;                                          // 歩行の揺れ用に背景へ足す余白
+const EXIT = 9;                                          // 地図上で出口を表す番号
+const TAU = Math.PI * 2;
+
+const $ = id => document.getElementById(id);
+const clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+const wrapRad = a => a - TAU * Math.round(a / TAU);
+const wrapDeg = a => a - 360 * Math.round(a / 360);
+const rgb = (r, g, b) => (255 << 24 | clamp(b, 0, 255) << 16 | clamp(g, 0, 255) << 8 | clamp(r, 0, 255)) >>> 0;
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* 保存できなくても遊べる */ } },
+};
+/* 種（シード）が同じなら同じ並びになる乱数 (mulberry32) */
+function makeRng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = s + 0x6D2B79F5 | 0;
+    let t = Math.imul(s ^ s >>> 15, 1 | s);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+/* ============================================================
+   2. テクスチャ生成：画像ファイルは使わず、すべて計算で描く
+   ============================================================ */
+function makeTexture(pixel) {
+  const t = new Uint32Array(TEX * TEX);
+  for (let y = 0; y < TEX; y++) for (let x = 0; x < TEX; x++) t[y * TEX + x] = pixel(x, y);
+  return t;
+}
+/* 上下左右がつながる、なめらかなノイズ */
+function makeNoise(rng, size) {
+  const g = Array.from({ length: size * size }, rng), m = size - 1;
+  return (x, y) => {
+    const fx = x * size / TEX, fy = y * size / TEX, ix = fx | 0, iy = fy | 0;
+    const u = fx - ix, v = fy - iy, at = (a, b) => g[(b & m) * size + (a & m)];
+    const top = at(ix, iy) * (1 - u) + at(ix + 1, iy) * u;
+    const bot = at(ix, iy + 1) * (1 - u) + at(ix + 1, iy + 1) * u;
+    return top * (1 - v) + bot * v;
+  };
+}
+function brickTexture() {
+  const rng = makeRng(11), rough = makeNoise(rng, 32), tone = Array.from({ length: 32 }, rng);
+  return makeTexture((x, y) => {
+    const row = y >> 3, sx = (x + (row & 1) * 8) & 63, bx = sx & 15, by = y & 7;
+    const n = (rough(x, y) - .5) * 44 + (rng() - .5) * 14;
+    if (bx === 0 || by === 0) return rgb(74 + n * .5, 64 + n * .5, 62 + n * .5);          // 目地
+    const t = tone[row * 4 + (sx >> 4)] * 56 - 28;                                         // レンガごとの色むら
+    const edge = bx === 1 || by === 1 ? 30 : bx === 15 || by === 7 ? -34 : 0;              // 立体感
+    return rgb(182 + t + n + edge, 78 + t * .6 + n * .6 + edge * .6, 52 + t * .4 + n * .4 + edge * .5);
+  });
+}
+/* 点をばらまき、一番近い点と二番目に近い点の距離差で石の継ぎ目を作る（ボロノイ図） */
+function stoneField(seed, count) {
+  const rng = makeRng(seed), pts = [];
+  for (let i = 0; i < count; i++) pts.push([rng() * TEX, rng() * TEX, rng()]);
+  return (x, y) => {
+    let d1 = 1e9, d2 = 1e9, tone = 0;
+    for (const p of pts) {
+      let dx = Math.abs(x - p[0]), dy = Math.abs(y - p[1]);
+      if (dx > 32) dx = 64 - dx;
+      if (dy > 32) dy = 64 - dy;
+      const d = Math.hypot(dx, dy);
+      if (d < d1) { d2 = d1; d1 = d; tone = p[2]; } else if (d < d2) d2 = d;
+    }
+    return { gap: d2 - d1, tone };
+  };
+}
+function stoneTexture() {
+  const f = stoneField(5, 17), rng = makeRng(6), n1 = makeNoise(rng, 16), n2 = makeNoise(rng, 32);
+  return makeTexture((x, y) => {
+    const s = f(x, y), n = (n1(x, y) - .5) * 40 + (n2(x, y) - .5) * 30;
+    const v = s.gap < 1.4 ? 42 : 112 + s.tone * 52 + n + Math.min(s.gap, 6) * 3;
+    return rgb(v * .93, v * .97, v * 1.12);
+  });
+}
+function mossTexture() {
+  const rng = makeRng(21), n1 = makeNoise(rng, 8), n2 = makeNoise(rng, 32);
+  return makeTexture((x, y) => {
+    const row = y >> 4, sx = (x + (row & 1) * 16) & 63, bx = sx & 31, by = y & 15;
+    const n = (n2(x, y) - .5) * 46;
+    const joint = bx < 2 || by < 2, edge = bx === 2 || by === 2 ? 24 : 0;
+    const v = joint ? 46 + n * .4 : 128 + n + edge;
+    const moss = clamp((n1(x, y) + n2(x, y) * .5 + y / 150 - .78) * 3.4, 0, 1);           // 下ほど苔が多い
+    return rgb(v * (1 - moss) + (58 + n) * moss, v * .95 * (1 - moss) + (122 + n) * moss, v * .78 * (1 - moss) + (48 + n * .5) * moss);
+  });
+}
+const textures = [null, brickTexture(), stoneTexture(), mossTexture()];
+
+/* 出口：渦の「色番号」だけを焼いておき、毎フレーム番号をずらして動かす */
+const portalIndex = new Int16Array(TEX * TEX), portalPalette = new Uint32Array(256);
+for (let y = 0; y < TEX; y++) for (let x = 0; x < TEX; x++) {
+  const dx = x - 31.5, dy = y - 31.5, r = Math.hypot(dx, dy);
+  const frame = Math.max(Math.abs(dx), Math.abs(dy)) > 28;
+  portalIndex[y * TEX + x] = frame ? -1 : (r * 9 + Math.atan2(dy, dx) / TAU * 512 + 1024) & 255;
+}
+for (let i = 0; i < 256; i++) {
+  const k = .5 + .5 * Math.sin(i / 256 * TAU), w = k * k * k;
+  portalPalette[i] = rgb(20 + w * 225, 120 + k * 135, 100 + k * 120);
+}
+
+/* ============================================================
+   3. 迷路の自動生成（穴掘り法）と距離計算（幅優先探索）
+   ============================================================ */
+const map = new Uint8Array(MW * MH);        // 0=通路 1〜3=壁の種類 9=出口
+const seen = new Uint8Array(MW * MH);       // レイが一度でも通ったマス（ミニマップ用）
+let goalDist = null, exitX = 0, exitY = 0, seed = 0, pathLength = 0, seenDirty = true;
+
+function distancesFrom(sx, sy) {
+  const d = new Int16Array(MW * MH).fill(-1), queue = [sy * MW + sx];
+  d[queue[0]] = 0;
+  for (let i = 0; i < queue.length; i++) {
+    const c = queue[i];
+    for (const n of [c - 1, c + 1, c - MW, c + MW]) if (map[n] === 0 && d[n] < 0) { d[n] = d[c] + 1; queue.push(n); }
+  }
+  return d;
+}
+function carveMaze(rng) {
+  for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) map[y * MW + x] = 1 + ((x / 6 | 0) + (y / 5 | 0)) % 3;
+  const stack = [[1, 1]];
+  map[MW + 1] = 0;
+  while (stack.length) {
+    const [x, y] = stack[stack.length - 1];
+    const next = [[2, 0], [-2, 0], [0, 2], [0, -2]].filter(([dx, dy]) => {
+      const nx = x + dx, ny = y + dy;
+      return nx > 0 && ny > 0 && nx < MW && ny < MH && map[ny * MW + nx] !== 0;
+    });
+    if (!next.length) { stack.pop(); continue; }
+    const [dx, dy] = next[rng() * next.length | 0];
+    map[(y + dy / 2) * MW + x + dx / 2] = 0;
+    map[(y + dy) * MW + x + dx] = 0;
+    stack.push([x + dx, y + dy]);
+  }
+  for (let i = 0; i < 5; i++) {              // 壁を少し抜いて回り道を作る（行き止まりだらけを防ぐ）
+    if (rng() < .5) map[(1 + 2 * (rng() * CELLS_Y | 0)) * MW + 2 + 2 * (rng() * (CELLS_X - 1) | 0)] = 0;
+    else map[(2 + 2 * (rng() * (CELLS_Y - 1) | 0)) * MW + 1 + 2 * (rng() * CELLS_X | 0)] = 0;
+  }
+}
+/* 出口までの最短距離が32〜40マスになる迷路を選び、毎回の難しさをそろえる */
+function newMaze(wantedSeed) {
+  seed = wantedSeed >>> 0;
+  for (let attempt = 0; ; attempt++) {
+    const rng = makeRng(seed + attempt * 7919);
+    carveMaze(rng);
+    const d = distancesFrom(1, 1), spots = [];
+    for (let y = 1; y < MH; y += 2) spots.push([MW - 1, y, MW - 2, y], [0, y, 1, y]);
+    for (let x = 1; x < MW; x += 2) spots.push([x, MH - 1, x, MH - 2], [x, 0, x, 1]);
+    const ok = spots.filter(s => { const n = d[s[3] * MW + s[2]]; return n >= 32 && n <= 40; });
+    if (!ok.length && attempt < 300) continue;
+    const pick = ok.length ? ok[rng() * ok.length | 0] : [MW - 1, MH - 2, MW - 2, MH - 2];
+    [exitX, exitY] = pick;
+    map[exitY * MW + exitX] = EXIT;
+    goalDist = distancesFrom(pick[2], pick[3]);
+    pathLength = goalDist[MW + 1];
+    break;
+  }
+  seen.fill(0);
+  seenDirty = true;
+  Object.assign(player, { x: 1.5, y: 1.5, a: map[MW + 2] === 0 ? 0 : Math.PI / 2, v: 0, w: 0, walked: 0, contact: 0, shake: 0 });
+}
+
+/* ============================================================
+   4. レイキャスティング本体（DDA = Digital Differential Analyzer）
+   ============================================================ */
+const player = { x: 1.5, y: 1.5, a: 0, v: 0, w: 0, walked: 0, contact: 0, shake: 0 };
+const hit = { dist: 0, side: 0, cell: 0, u: 0, x: 0, y: 0 };   // 使い回してGCを防ぐ
+let ddaSteps = 0;
+
+/* (ox,oy)から単位ベクトル(dx,dy)の向きに光線を飛ばし、最初に当たった壁をhitに入れる */
+function castRay(ox, oy, dx, dy) {
+  if (dx === 0) dx = 1e-9;
+  if (dy === 0) dy = 1e-9;
+  let mx = ox | 0, my = oy | 0, side = 0, cell = 0;
+  const stepX = dx < 0 ? -1 : 1, stepY = dy < 0 ? -1 : 1;
+  const deltaX = Math.abs(1 / dx), deltaY = Math.abs(1 / dy);          // 縦線/横線を1本越えるのに進む距離
+  let sideX = (dx < 0 ? ox - mx : mx + 1 - ox) * deltaX;               // 次の縦線までの距離
+  let sideY = (dy < 0 ? oy - my : my + 1 - oy) * deltaY;               // 次の横線までの距離
+  do {
+    if (sideX < sideY) { sideX += deltaX; mx += stepX; side = 0; }     // 近いほうの線へ進む
+    else { sideY += deltaY; my += stepY; side = 1; }
+    const i = my * MW + mx;
+    if (seen[i] === 0) { seen[i] = 1; seenDirty = true; }
+    cell = map[i];
+    ddaSteps++;
+  } while (cell === 0);                                                // 外周は必ず壁なので必ず止まる
+  const dist = side === 0 ? sideX - deltaX : sideY - deltaY;
+  hit.dist = dist; hit.side = side; hit.cell = cell;
+  hit.x = ox + dx * dist; hit.y = oy + dy * dist;
+  const u = side === 0 ? hit.y : hit.x;
+  hit.u = u - Math.floor(u);                                           // 壁のどこに当たったか(0〜1)
+}
+
+/* ============================================================
+   5. 描画：1列ずつ壁を描き、最後にまとめて画面へ転送する
+   ============================================================ */
+const view = $('view'), ctx = view.getContext('2d', { alpha: false });
+let W = 0, H = 0, image = null, pixels = null, background = null;
+let camX = null, cosFix = null, rayX = null, rayY = null;
+let resLevel = 0, fisheyeFix = true, raysTotal = 0;
+
+function setupBuffers(aspect) {
+  H = RES_LEVELS[resLevel];
+  W = clamp(Math.round(H * aspect / 2) * 2, 160, H * 2.4 | 0);
+  view.width = W; view.height = H;
+  image = ctx.createImageData(W, H);
+  pixels = new Uint32Array(image.data.buffer);
+  camX = new Float32Array(W); cosFix = new Float32Array(W);
+  rayX = new Float32Array(W); rayY = new Float32Array(W);
+  for (let x = 0; x < W; x++) {
+    camX[x] = ((x + .5) / W * 2 - 1) * PLANE;
+    cosFix[x] = 1 / Math.hypot(1, camX[x]);                            // 正面とのなす角のcos
+  }
+  /* 天井と床のグラデーション。4x4のベイヤー行列で色の段差を散らす */
+  const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  const rows = H + BOB * 2;
+  background = new Uint32Array(W * rows);
+  for (let y = 0; y < rows; y++) {
+    const t = (y + .5 - rows / 2) / (H / 2), k = Math.pow(Math.min(Math.abs(t), 1), 1.3);
+    const c = t < 0 ? [5 + 34 * k, 5 + 30 * k, 11 + 60 * k] : [7 + 104 * k, 6 + 72 * k, 7 + 45 * k];
+    for (let x = 0; x < W; x++) {
+      const d = bayer[(y & 3) * 4 + (x & 3)] / 16 * 4 - 1.5;
+      background[y * W + x] = rgb(c[0] + d, c[1] + d, c[2] + d);
+    }
+  }
+}
+
+function render(now) {
+  const bob = Math.sin(player.walked * 7) * 3.2 * Math.min(Math.abs(player.v) / SPEED, 1) + Math.sin(now * .09) * player.shake * 7;
+  const off = clamp(Math.round(bob), -BOB, BOB), horizon = H / 2 + off;
+  pixels.set(background.subarray((BOB - off) * W, (BOB - off + H) * W));
+
+  const dirX = Math.cos(player.a), dirY = Math.sin(player.a);
+  const scale = W / (2 * PLANE);                                       // 距離1の壁が何ドットの高さか
+  const flicker = 1 + Math.sin(now * .011) * .02 + Math.sin(now * .027) * .02;   // たいまつの揺らぎ
+  const ex = exitX + .5, ey = exitY + .5, cycle = (now * .14) & 255;
+  ddaSteps = 0;
+
+  for (let x = 0; x < W; x++) {
+    const c = camX[x], cos = cosFix[x];
+    castRay(player.x, player.y, (dirX - dirY * c) * cos, (dirY + dirX * c) * cos);
+    rayX[x] = hit.x; rayY[x] = hit.y;
+
+    const depth = Math.max(fisheyeFix ? hit.dist * cos : hit.dist, .02);   // ★魚眼補正
+    const height = scale / depth, top = horizon - height / 2;
+    const y0 = Math.max(0, Math.ceil(top)), y1 = Math.min(H, Math.ceil(top + height));
+    const step = TEX / height, tx = hit.u * TEX & 63;
+    let ty = (y0 - top) * step, p = y0 * W + x;
+
+    if (hit.cell === EXIT) {                                           // 出口は自分で光るので暗くしない
+      for (let y = y0; y < y1; y++, p += W, ty += step) {
+        const i = portalIndex[(ty & 63) * TEX + tx];
+        pixels[p] = i < 0 ? 0xFFE8FFF4 : portalPalette[(i + cycle) & 255];
+      }
+      continue;
+    }
+    /* 明るさ＝距離で減衰 × 面の向き × 揺らぎ。出口の近くは緑の光を足す */
+    const lit = 1.12 / (1 + depth * depth * .075) * (hit.side ? .7 : 1) * flicker;
+    const near = Math.max(0, 1 - Math.hypot(hit.x - ex, hit.y - ey) / 3.6), glow = near * near;
+    const r = Math.min(256, (lit + glow * .15) * 256) | 0;
+    const g = Math.min(256, (lit * .93 + glow * 1.1) * 256) | 0;
+    const b = Math.min(256, (lit * .86 + glow * .85) * 256) | 0;
+    const tex = textures[hit.cell];
+    for (let y = y0; y < y1; y++, p += W, ty += step) {
+      const t = tex[(ty & 63) * TEX + tx];
+      pixels[p] = 0xFF000000 | ((t >> 16 & 255) * b >> 8) << 16 | ((t >> 8 & 255) * g >> 8) << 8 | (t & 255) * r >> 8;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
+/* ============================================================
+   6. ミニマップ：レイが届いた場所だけ地図が埋まっていく
+   ============================================================ */
+const mini = $('mini'), mctx = mini.getContext('2d'), miniBase = document.createElement('canvas');
+let cellPx = 8;
+function setupMinimap(rootH) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const css = clamp(rootH * (debug ? .5 : .36) / MH, 6, debug ? 20 : 14);
+  cellPx = Math.max(4, Math.round(css * dpr));
+  mini.width = miniBase.width = MW * cellPx;
+  mini.height = miniBase.height = MH * cellPx;
+  mini.style.width = MW * cellPx / dpr + 4 + 'px';
+  mini.style.height = MH * cellPx / dpr + 4 + 'px';
+  seenDirty = true;
+}
+function drawMinimap(now) {
+  const s = cellPx;
+  if (seenDirty) {
+    const b = miniBase.getContext('2d');
+    b.clearRect(0, 0, miniBase.width, miniBase.height);
+    for (let i = 0; i < map.length; i++) if (seen[i] && map[i] !== EXIT) {
+      b.fillStyle = ['#2c2436', '#b8603f', '#8b95ad', '#7d9460'][map[i]];
+      b.fillRect(i % MW * s, (i / MW | 0) * s, s, s);
+    }
+    seenDirty = false;
+  }
+  mctx.clearRect(0, 0, mini.width, mini.height);
+  mctx.drawImage(miniBase, 0, 0);
+  const px = player.x * s, py = player.y * s;
+  mctx.beginPath();
+  if (debug) {                                                         // 全レイを1本ずつ描く
+    for (let x = 0; x < W; x++) { mctx.moveTo(px, py); mctx.lineTo(rayX[x] * s, rayY[x] * s); }
+    mctx.strokeStyle = 'rgba(255,214,110,.4)'; mctx.lineWidth = 1; mctx.stroke();
+  } else {                                                             // 見えている範囲を扇形で塗る
+    mctx.moveTo(px, py);
+    for (let x = 0; x < W; x += 4) mctx.lineTo(rayX[x] * s, rayY[x] * s);
+    mctx.lineTo(rayX[W - 1] * s, rayY[W - 1] * s);
+    mctx.fillStyle = 'rgba(255,200,80,.42)'; mctx.fill();
+  }
+  mctx.fillStyle = (now / 350 & 1) ? '#4dffc3' : '#e8fff4';            // 出口の方角だけは最初から見せる
+  mctx.fillRect(exitX * s - s * .15, exitY * s - s * .15, s * 1.3, s * 1.3);
+  const c = Math.cos(player.a) * s, n = Math.sin(player.a) * s;        // 自分の位置と向き
+  mctx.beginPath();
+  mctx.moveTo(px + c * .95, py + n * .95);
+  mctx.lineTo(px - c * .55 - n * .55, py - n * .55 + c * .55);
+  mctx.lineTo(px - c * .55 + n * .55, py - n * .55 - c * .55);
+  mctx.closePath();
+  mctx.fillStyle = '#fff'; mctx.fill();
+}
+
+/* ============================================================
+   7. 音：波形を計算して鳴らす（音声ファイルなし）
+   ============================================================ */
+const sound = {
+  ctx: null, out: null, noiseBuf: null, hum: null, on: store.get('tiltmaze.mute') !== '1', foot: 0,
+  init() {
+    try {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+        this.out = this.ctx.createGain();
+        this.out.gain.value = this.on ? .8 : 0;
+        this.out.connect(this.ctx.destination);
+        this.noiseBuf = this.ctx.createBuffer(1, this.ctx.sampleRate / 2, this.ctx.sampleRate);
+        const d = this.noiseBuf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        const g = this.ctx.createGain();                               // 出口のうなり（近いほど大きい）
+        g.gain.value = 0; g.connect(this.out);
+        for (const f of [110, 165.6, 221]) {
+          const o = this.ctx.createOscillator();
+          o.type = 'triangle'; o.frequency.value = f; o.connect(g); o.start();
+        }
+        this.hum = g;
+      }
+      this.wake();
+    } catch (e) { this.ctx = null; }
+  },
+  wake() { if (this.ctx && this.ctx.state !== 'running') this.ctx.resume().catch(() => {}); },
+  toggle() {
+    this.on = !this.on;
+    store.set('tiltmaze.mute', this.on ? '0' : '1');
+    if (this.out) this.out.gain.value = this.on ? .8 : 0;
+  },
+  envelope(t, dur, vol) {
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + .006);
+    g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+    g.connect(this.out);
+    return g;
+  },
+  tone(type, from, to, delay, dur, vol) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime + delay, o = this.ctx.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(from, t);
+    o.frequency.exponentialRampToValueAtTime(to, t + dur);
+    o.connect(this.envelope(t, dur, vol));
+    o.start(t); o.stop(t + dur + .02);
+  },
+  noise(freq, dur, vol) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime, s = this.ctx.createBufferSource(), f = this.ctx.createBiquadFilter();
+    s.buffer = this.noiseBuf;
+    f.type = 'lowpass'; f.frequency.value = freq;
+    s.connect(f); f.connect(this.envelope(t, dur, vol));
+    s.start(t, Math.random() * .2, dur + .02);
+  },
+  step() { this.foot ^= 1; this.noise(this.foot ? 620 : 480, .09, .5); this.tone('sine', this.foot ? 95 : 82, 48, 0, .08, .35); },
+  bump() { this.noise(900, .12, .5); this.tone('sine', 150, 42, 0, .2, .7); },
+  beep(high) { this.tone('square', high ? 880 : 440, high ? 880 : 440, 0, high ? .35 : .12, .16); },
+  goal() {
+    [523, 659, 784, 1047, 1319, 1568].forEach((f, i) => this.tone('square', f, f, i * .09, .22, .15));
+    [523, 784, 1047].forEach(f => this.tone('triangle', f, f, .58, 1.1, .2));
+  },
+  setHum(v) { if (this.hum) this.hum.gain.setTargetAtTime(v, this.ctx.currentTime, .08); },
+};
+function vibrate(p) { try { if (navigator.vibrate) navigator.vibrate(p); } catch (e) { /* 非対応端末 */ } }
+
+/* ============================================================
+   8. 入力：ジャイロ / 仮想スティック / キーボード
+   ============================================================ */
+/* ジャイロの角度(beta,gamma)は、横持ちで立てると値が飛ぶことがある。
+   そこで「重力の向き」に変換してから、画面から見た前後・左右の傾きを求める。 */
+const gyro = { alpha: 0, beta: 0, gamma: 0, pitch: 0, roll: 0, last: -1e9, neutral: null, listening: false };
+let screenTurn = 0;                                       // 画面が端末に対して何度回っているか
+function gyroAlive() { return performance.now() - gyro.last < 1000; }
+function onOrientation(e) {
+  if (e.beta === null || e.gamma === null || e.beta === undefined) return;       // PCでは空の値が来る
+  gyro.alpha = e.alpha || 0; gyro.beta = e.beta; gyro.gamma = e.gamma;
+  const b = e.beta * Math.PI / 180, g = e.gamma * Math.PI / 180, s = screenTurn * Math.PI / 180;
+  const ux = -Math.cos(b) * Math.sin(g), uy = Math.sin(b), uz = Math.cos(b) * Math.cos(g);   // 端末から見た真上
+  const sx = ux * Math.cos(s) - uy * Math.sin(s), sy = ux * Math.sin(s) + uy * Math.cos(s);  // 画面から見た真上
+  const pitch = Math.atan2(sy, uz) * 180 / Math.PI;       // 0=水平に置いた状態、90=画面を立てた状態
+  const roll = -Math.asin(clamp(sx, -1, 1)) * 180 / Math.PI;                     // 右下がりがプラス
+  const k = gyroAlive() ? .35 : 1;                        // 手ぶれをならす
+  gyro.pitch = wrapDeg(gyro.pitch + wrapDeg(pitch - gyro.pitch) * k);
+  gyro.roll += (roll - gyro.roll) * k;
+  gyro.last = performance.now();
+}
+function setNeutral() { gyro.neutral = gyroAlive() ? { pitch: gyro.pitch, roll: gyro.roll } : null; }
+/* 遊び(dead)以下は0、full度で最大になる応答カーブ */
+function response(deg, dead, full) {
+  const m = clamp((Math.abs(deg) - dead) / (full - dead), 0, 1);
+  return Math.sign(deg) * Math.pow(m, 1.35);
+}
+const needsGyroPermission = typeof (window.DeviceOrientationEvent || {}).requestPermission === 'function';
+async function askGyro() {
+  try { if (needsGyroPermission) await DeviceOrientationEvent.requestPermission(); } catch (e) { /* 拒否ならタッチ操作で遊べる */ }
+  if (!gyro.listening) { window.addEventListener('deviceorientation', onOrientation); gyro.listening = true; }
+}
+
+const keys = new Set();
+const KEYMAP = { ArrowUp: 'f', KeyW: 'f', ArrowDown: 'b', KeyS: 'b', ArrowLeft: 'l', KeyA: 'l', ArrowRight: 'r', KeyD: 'r' };
+window.addEventListener('keydown', e => {
+  if (!KEYMAP[e.code] || (state !== 'play' && state !== 'count')) return;
+  keys.add(KEYMAP[e.code]); e.preventDefault();
+});
+window.addEventListener('keyup', e => keys.delete(KEYMAP[e.code]));
+window.addEventListener('blur', () => keys.clear());
+
+const stick = { id: null, x0: 0, y0: 0, x: 0, y: 0 };
+function localPoint(e) { return rotated ? [e.clientY, window.innerWidth - e.clientX] : [e.clientX, e.clientY]; }
+function releaseStick() { stick.id = null; stick.x = stick.y = 0; $('stick').style.display = 'none'; }
+view.addEventListener('pointerdown', e => {
+  sound.wake();
+  if (state !== 'play' || stick.id !== null) return;
+  [stick.x0, stick.y0] = localPoint(e);
+  stick.id = e.pointerId; stick.x = stick.y = 0;
+  try { view.setPointerCapture(e.pointerId); } catch (err) { /* 取得できなくても動く */ }
+  Object.assign($('stick').style, { display: 'block', left: stick.x0 + 'px', top: stick.y0 + 'px' });
+  $('knob').style.transform = '';
+});
+view.addEventListener('pointermove', e => {
+  if (e.pointerId !== stick.id) return;
+  const [x, y] = localPoint(e), dx = x - stick.x0, dy = y - stick.y0, k = 1 / Math.max(52, Math.hypot(dx, dy));
+  stick.x = dx * k; stick.y = dy * k;
+  $('knob').style.transform = `translate(${stick.x * 52}px,${stick.y * 52}px)`;
+});
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'])
+  view.addEventListener(type, e => { if (e.pointerId === stick.id) releaseStick(); });
+
+const input = { f: 0, t: 0, from: '-' };
+function readInput() {
+  input.f = input.t = 0; input.from = '-';
+  if (keys.size) {
+    input.f = keys.has('f') - keys.has('b'); input.t = keys.has('r') - keys.has('l'); input.from = 'KEY';
+  } else if (stick.id !== null) {
+    input.f = response(-stick.y, .15, .95); input.t = response(stick.x, .15, 1); input.from = 'TOUCH';
+  } else if (gyroAlive()) {
+    if (!gyro.neutral) setNeutral();
+    input.f = response(wrapDeg(gyro.neutral.pitch - gyro.pitch), 5, 20);          // 奥へ倒すと前進
+    input.t = response(gyro.roll - gyro.neutral.roll, 4, 27); input.from = 'GYRO';
+  }
+}
+/* タイトル画面の背景用の自動操縦：出口までの距離が減るマスへ進む */
+function autopilot() {
+  const i = (player.y | 0) * MW + (player.x | 0);
+  let tx = exitX, ty = exitY;
+  for (const n of [i - 1, i + 1, i - MW, i + MW])
+    if (goalDist[n] >= 0 && goalDist[n] < goalDist[i]) { tx = n % MW; ty = n / MW | 0; }
+  const err = wrapRad(Math.atan2(ty + .5 - player.y, tx + .5 - player.x) - player.a);
+  input.t = clamp(err * 1.6, -.7, .7);
+  input.f = Math.max(0, .55 - Math.abs(err)); input.from = 'AUTO';
+}
+
+/* ============================================================
+   9. 移動と当たり判定
+   ============================================================ */
+function blocked(x, y) {
+  return map[(y - RADIUS | 0) * MW + (x - RADIUS | 0)] || map[(y - RADIUS | 0) * MW + (x + RADIUS | 0)] ||
+         map[(y + RADIUS | 0) * MW + (x - RADIUS | 0)] || map[(y + RADIUS | 0) * MW + (x + RADIUS | 0)];
+}
+function movePlayer(dt) {
+  const p = player, forward = input.f * SPEED * (input.f < 0 ? .65 : 1);
+  p.v += (forward - p.v) * (1 - Math.exp(-dt * 9));
+  p.w += (input.t * TURN - p.w) * (1 - Math.exp(-dt * 12));
+  p.a = wrapRad(p.a + p.w * dt);
+  const vx = Math.cos(p.a) * p.v, vy = Math.sin(p.a) * p.v, ox = p.x, oy = p.y;
+  let impact = 0;
+  if (!blocked(p.x + vx * dt, p.y)) p.x += vx * dt; else impact = Math.abs(vx);   // 軸ごとに調べて壁ずりする
+  if (!blocked(p.x, p.y + vy * dt)) p.y += vy * dt; else impact = Math.max(impact, Math.abs(vy));
+
+  const before = p.walked;
+  p.walked += Math.hypot(p.x - ox, p.y - oy);
+  p.contact -= dt;
+  p.shake = Math.max(0, p.shake - dt * 4);
+  if (impact > .45) {
+    if (p.contact <= 0 && state === 'play') { sound.bump(); vibrate(25); p.shake = Math.min(1, impact / SPEED); }
+    p.contact = .3;                                       // 触れ続けている間は鳴らさない
+  }
+  if (state === 'play' && (before / .85 | 0) !== (p.walked / .85 | 0)) sound.step();
+}
+function exitGap() {
+  return Math.hypot(Math.max(exitX - player.x, 0, player.x - exitX - 1), Math.max(exitY - player.y, 0, player.y - exitY - 1));
+}
+
+/* ============================================================
+   10. ゲーム進行
+   ============================================================ */
+let state = 'title', elapsed = 0, countLeft = 0, countShown = 0, debug = false, wakeLock = null, starting = false;
+const fixedSeed = /[?&]seed=(\d+)/.exec(location.search);         // ?seed=123 で同じ迷路を遊べる
+const freshSeed = () => fixedSeed ? +fixedSeed[1] : Math.random() * 1e6 | 0;
+const readBest = () => { const v = parseFloat(store.get('tiltmaze.best')); return v > 0 ? v : null; };
+const showTime = t => t < 60 ? t.toFixed(1) : (t / 60 | 0) + ':' + (Math.floor(t * 10) / 10 % 60).toFixed(1).padStart(4, '0');
+
+function setState(s) {
+  state = s;
+  $('root').dataset.s = s;
+  if (s !== 'play') { releaseStick(); sound.setHum(0); }
+  if (s === 'title') {
+    const b = readBest();
+    $('bestline').textContent = b ? `ベスト記録 ${showTime(b)}` + (b < 60 ? ' 秒' : '') : 'ベスト記録 まだありません';
+  }
+}
+async function keepAwake() {                              // 触らずに遊ぶので、画面の自動消灯を止める
+  try { if (navigator.wakeLock && !document.hidden) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { /* 非対応 */ }
+}
+function goFullscreen() {                                 // Androidのみ。iPhoneでは何も起きない
+  try {
+    const el = document.documentElement;
+    if (!isTouch || !el.requestFullscreen || document.fullscreenElement) return;
+    el.requestFullscreen({ navigationUI: 'hide' })
+      .then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape')).catch(() => {});
+  } catch (e) { /* 非対応 */ }
+}
+async function startGame() {
+  if (starting) return;
+  starting = true;
+  sound.init();
+  const permission = askGyro();                           // iPhoneは「タップした瞬間」でないと許可を求められない
+  if (!needsGyroPermission) goFullscreen();
+  await permission;
+  if (needsGyroPermission) goFullscreen();                // 許可の確認画面と重ならないよう、答えを待ってから
+  keepAwake();
+  newMaze(freshSeed());
+  elapsed = 0; raysTotal = 0; countLeft = 2.7; countShown = 0;
+  gyro.neutral = null; keys.clear();
+  $('time').textContent = '0.0';
+  $('toast').style.display = 'none';
+  setState('count');
+  starting = false;
+}
+function updateCountdown(dt) {
+  countLeft -= dt;
+  const n = Math.ceil(countLeft / .9);
+  if (n !== countShown && n > 0) { countShown = n; $('num').textContent = n; sound.beep(false); }
+  $('howto').innerHTML = gyroAlive()
+    ? '遊びやすい角度で持って、そのまま待つ<br>奥に倒す＝前進　手前＝後退　左右＝曲がる'
+    : isTouch ? '画面を指で押さえて、動かしたい方向へスライド' : '矢印キー または WASD で移動';
+  if (countLeft > 0) return;
+  setNeutral();
+  sound.beep(true);
+  setState('play');
+  toast(gyro.neutral ? '緑に光る出口をさがせ！' : isTouch ? 'タッチ操作：画面を押さえてスライド' : '緑に光る出口をさがせ！', 3000);
+}
+let toastTimer = 0;
+function toast(text, ms) {
+  $('toast').textContent = text; $('toast').style.display = 'block';
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').style.display = 'none'; }, ms);
+}
+function finish() {
+  const t = Math.floor(elapsed * 10) / 10, best = readBest(), isRecord = best === null || t < best;
+  if (isRecord) store.set('tiltmaze.best', t);
+  sound.goal(); vibrate([40, 60, 40, 60, 120]);
+  $('result').textContent = showTime(t) + (t < 60 ? '秒' : '');
+  $('record').textContent = isRecord ? '★ ベスト記録を更新！ ★' : `ベスト記録 ${showTime(best)}`;
+  $('stat').textContent = `このプレイで飛ばした光線（レイ）: ${raysTotal.toLocaleString('ja-JP')} 本`;
+  if ($('flash').animate) $('flash').animate([{ opacity: 1 }, { opacity: 0 }], { duration: 700, easing: 'ease-out' });
+  player.v = player.w = 0;
+  setState('clear');
+}
+function backToTitle() { newMaze(freshSeed()); setState('title'); }
+
+/* ============================================================
+   11. 画面サイズと向き
+   ============================================================ */
+const isTouch = matchMedia('(pointer:coarse)').matches || /iPhone|iPad|Android/.test(navigator.userAgent);
+let rotated = false, rootW = 0, rootH = 0;
+function layout() {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  rotated = isTouch && vh > vw;                           // 回転ロック中でも横持ちで遊べるよう、自前で回す
+  rootW = rotated ? vh : vw; rootH = rotated ? vw : vh;
+  const r = $('root');
+  r.classList.toggle('rot', rotated);
+  r.style.width = rootW + 'px'; r.style.height = rootH + 'px';
+  r.style.transform = rotated ? `translateX(${vw}px) rotate(90deg)` : '';
+  r.style.setProperty('--h', rootH / 100 + 'px');
+  const base = typeof window.orientation === 'number' ? window.orientation : screen.orientation ? screen.orientation.angle : 0;
+  const turn = ((base + (rotated ? 90 : 0)) % 360 + 360) % 360;
+  if (turn !== screenTurn) { screenTurn = turn; gyro.last = -1e9; gyro.neutral = null; }   // 向きが変わったら基準を取り直す
+  setupBuffers(rootW / Math.max(rootH, 1));
+  setupMinimap(rootH);
+}
+window.addEventListener('resize', layout);
+window.addEventListener('orientationchange', () => setTimeout(layout, 250));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (sound.ctx) sound.ctx.suspend().catch(() => {}); return; }
+  sound.wake();
+  if (state === 'play' || state === 'count') keepAwake();
+});
+
+/* ============================================================
+   12. タイトルロゴ：5x7ドットの文字を自前で定義して描く
+   ============================================================ */
+function drawLogo() {
+  const font = {
+    T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'], I: ['111', '010', '010', '010', '010', '010', '111'],
+    L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'], M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+    A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'], Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+    E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'], ' ': ['00', '00', '00', '00', '00', '00', '00'],
+  };
+  const U = 12, dots = [];
+  let cx = 0;
+  for (const ch of 'TILT MAZE') {
+    font[ch].forEach((row, y) => [...row].forEach((v, x) => { if (v === '1') dots.push([cx + x, y]); }));
+    cx += font[ch][0].length + 1;
+  }
+  const c = $('logo'), g = c.getContext('2d');
+  c.width = (cx - 1) * U + 10; c.height = 7 * U + 10;
+  for (let d = 8; d > 0; d -= 2) {                       // 奥から重ねて厚みを出す
+    g.fillStyle = d > 6 ? '#16060a' : '#6e1c10';
+    for (const [x, y] of dots) g.fillRect(x * U + d, y * U + d, U, U);
+  }
+  const colors = ['#fff0b0', '#ffe07a', '#ffcb4d', '#ffb52e', '#ff9a26', '#ff7d22', '#f45f20'];
+  for (const [x, y] of dots) {
+    g.fillStyle = colors[y]; g.fillRect(x * U, y * U, U, U);
+    g.fillStyle = 'rgba(255,255,255,.35)'; g.fillRect(x * U, y * U, U, 2);
+    g.fillStyle = 'rgba(90,10,0,.28)'; g.fillRect(x * U, y * U + U - 2, U, 2); g.fillRect(x * U + U - 2, y * U, 2, U);
+  }
+}
+
+/* ============================================================
+   13. デバッグ表示とメインループ
+   ============================================================ */
+const perf = { frames: 0, since: 0, fps: 0, ms: 0, slow: 0 };
+let lastFrame = 0, lastDebug = 0;
+function updateDebug(now) {
+  if (!debug || now - lastDebug < 100) return;
+  lastDebug = now;
+  const n = (v, w, d) => v.toFixed(d).padStart(w), g = gyroAlive(), z = gyro.neutral;
+  $('dbgText').textContent = [
+    `FPS   ${n(perf.fps, 5, 0)}  (${perf.ms.toFixed(1)}ms)`,
+    `RAYS  ${String(W).padStart(5)}  RES ${W}x${H}`,
+    `DDA   ${String(ddaSteps).padStart(5)}  steps/frame`,
+    `POS   ${n(player.x, 5, 2)}, ${n(player.y, 5, 2)}`,
+    `ANGLE ${n(((player.a / TAU * 360) + 360) % 360, 5, 1)}°`,
+    g ? `GYRO  α${n(gyro.alpha, 6, 1)} β${n(gyro.beta, 6, 1)}\n      γ${n(gyro.gamma, 6, 1)}` : 'GYRO  no signal',
+    g && z ? `TILT  ${n(wrapDeg(z.pitch - gyro.pitch), 5, 1)}°, ${n(gyro.roll - z.roll, 5, 1)}°` : 'TILT  -',
+    `INPUT ${input.from} ${n(input.f, 5, 2)},${n(input.t, 5, 2)}`,
+    `SEED  ${seed}  PATH ${pathLength}`,
+  ].join('\n');
+}
+function measure(now, cost) {
+  perf.frames++;
+  perf.ms += (cost - perf.ms) * .05;
+  if (now - perf.since < 500) return;
+  perf.fps = perf.frames * 1000 / (now - perf.since);
+  perf.frames = 0; perf.since = now;
+  perf.slow = perf.ms > 13 ? perf.slow + 1 : 0;           // 描画そのものが重い状態が2秒続いたら解像度を下げる
+  if (perf.slow >= 4 && resLevel < RES_LEVELS.length - 1) { resLevel++; perf.slow = 0; perf.ms = 0; layout(); }
+}
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = clamp((now - lastFrame) / 1000, 0, .1), began = performance.now();
+  lastFrame = now;
+  if (state === 'count') updateCountdown(dt);
+  else if (state === 'play') {
+    elapsed += dt;
+    readInput();
+    movePlayer(dt);
+    const gap = exitGap();
+    sound.setHum(Math.pow(clamp(1 - gap / 6, 0, 1), 2) * .16);
+    $('time').textContent = showTime(elapsed);
+    if (gap < .4) finish();
+  } else if (state === 'title' || state === 'making') {
+    autopilot();
+    movePlayer(dt);
+    if (exitGap() < .6) newMaze(Math.random() * 1e6 | 0);
+  }
+  render(now);
+  if (state === 'play') raysTotal += W;
+  if (state === 'play' || state === 'count') { drawMinimap(now); updateDebug(now); }
+  measure(now, performance.now() - began);
+}
+
+/* ============================================================
+   14. ボタンと初期化
+   ============================================================ */
+let makingFrom = 'title';
+function openMaking() { makingFrom = state; setState('making'); $('making').scrollTop = 0; }
+function showMuteLabel() { $('mute').textContent = sound.on ? '音 ON' : '音 OFF'; }
+$('start').onclick = $('again').onclick = startGame;
+$('toMaking').onclick = $('clearMaking').onclick = openMaking;
+$('back').onclick = () => { if (makingFrom === 'title') setState('title'); else backToTitle(); };
+$('toTitle').onclick = $('quit').onclick = backToTitle;
+$('mute').onclick = () => { sound.toggle(); showMuteLabel(); };
+$('recenter').onclick = () => { setNeutral(); toast(gyro.neutral ? '今の角度を基準にしました' : 'ジャイロが使えないため、タッチ操作です', 1800); };
+$('dbgBtn').onclick = () => {
+  debug = !debug;
+  $('debug').classList.toggle('show', debug); $('dbgBtn').classList.toggle('on', debug);
+  if (!debug) { fisheyeFix = true; $('fishBtn').textContent = '魚眼補正 ON'; }
+  setupMinimap(rootH);
+};
+$('fishBtn').onclick = () => { fisheyeFix = !fisheyeFix; $('fishBtn').textContent = '魚眼補正 ' + (fisheyeFix ? 'ON' : 'OFF'); };
+
+$('mAuthor').textContent = MAKING.author;
+$('mTool').textContent = MAKING.tool;
+$('mTime').textContent = MAKING.minutes + '分';
+$('mLines').textContent = MAKING.lines.toLocaleString('ja-JP') + '行（index.html 1ファイル）';
+/* GitHub Pagesのアドレス (名前.github.io/リポジトリ名/) からリポジトリのURLを組み立てる */
+const pages = /^([^.]+)\.github\.io$/.exec(location.hostname);
+if (pages) $('repo').href = `https://github.com/${pages[1]}/${location.pathname.split('/')[1] || location.hostname}`;
+else { $('repo').removeAttribute('href'); $('repo').textContent = 'コードを見る（公開後に有効になります）'; }
+
+drawLogo();
+layout();
+showMuteLabel();
+backToTitle();
+requestAnimationFrame(t => { lastFrame = perf.since = t; requestAnimationFrame(frame); });
+</script>
+</body>
+</html>
